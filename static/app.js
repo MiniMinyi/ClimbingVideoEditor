@@ -170,6 +170,19 @@ const corrHint       = document.getElementById("corr-hint");
 const corrCloseBtn   = document.getElementById("corr-close-btn");
 const corrSaveBtn    = document.getElementById("corr-save-btn");
 const corrRemoveBtn  = document.getElementById("corr-remove-btn");
+const completedCompareModal = document.getElementById("completed-compare-modal");
+const completedCompareCloseBtn = document.getElementById("completed-compare-close-btn");
+const completedCompareTitle = document.getElementById("completed-compare-title");
+const completedCompareInputVideo = document.getElementById("completed-compare-input-video");
+const completedCompareOutputVideo = document.getElementById("completed-compare-output-video");
+const comparePlayBtn = document.getElementById("compare-play-btn");
+const compareMuteBtn = document.getElementById("compare-mute-btn");
+const compareProgress = document.getElementById("compare-progress");
+const compareTimeLabel = document.getElementById("compare-time-label");
+const compareSyncState = {
+  dragging: false,
+  syncing: false,
+};
 
 if (deviceBadge) {
   const txt = deviceBadge.textContent || "";
@@ -887,15 +900,35 @@ async function submitHistoryRename() {
 // ── 历史上传 ──────────────────────────────────────────────────────
 const historyList    = document.getElementById("history-list");
 const historyRefresh = document.getElementById("history-refresh");
+const historySection = document.getElementById("history-section");
+const historyToggle = document.getElementById("history-toggle");
+const completedList = document.getElementById("completed-list");
+const completedSection = document.getElementById("completed-section");
+const completedToggle = document.getElementById("completed-toggle");
+const completedTabMeta = document.getElementById("completed-tab-meta");
 
 async function loadHistory() {
   historyList.innerHTML = `<div style="color:#444;font-size:13px;padding:8px">加载中...</div>`;
+  if (completedList) {
+    completedList.innerHTML = `<div style="color:#444;font-size:13px;padding:8px">加载中...</div>`;
+  }
   try {
-    const res = await fetch("/api/uploads");
-    const data = await res.json();
-    renderHistory(data.uploads || []);
+    const [uploadsRes, completedRes] = await Promise.all([
+      fetch("/api/uploads"),
+      fetch("/api/completed_clips"),
+    ]);
+    if (!uploadsRes.ok || !completedRes.ok) {
+      throw new Error("history fetch failed");
+    }
+    const uploadsData = await uploadsRes.json();
+    const completedData = await completedRes.json();
+    renderHistory(uploadsData.uploads || []);
+    renderCompletedClips(completedData.clips || []);
   } catch (e) {
     historyList.innerHTML = `<div style="color:#f87171;font-size:12px;padding:8px">加载失败</div>`;
+    if (completedList) {
+      completedList.innerHTML = `<div style="color:#f87171;font-size:12px;padding:8px">加载失败</div>`;
+    }
   }
 }
 
@@ -975,6 +1008,198 @@ function gradeTagColor(grade) {
 
 function tagStyle(c) {
   return `background:${c.bg};border-color:${c.border};color:${c.text};`;
+}
+
+function formatClipZoomText(zoom) {
+  const n = Number(zoom);
+  if (!Number.isFinite(n) || n <= 0) return "--";
+  const pct = n <= 1.5 ? n * 100 : n;
+  const rounded = Math.round(pct * 10) / 10;
+  return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}%`;
+}
+
+function formatClipSmoothText(smooth) {
+  const n = Number(smooth);
+  if (!Number.isFinite(n) || n < 0) return "--";
+  const rounded = Math.round(n * 10) / 10;
+  return Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1);
+}
+
+function closeCompletedCompareModal() {
+  if (!completedCompareModal) return;
+  completedCompareModal.classList.remove("show");
+  compareSyncState.dragging = false;
+  if (completedCompareInputVideo) {
+    completedCompareInputVideo.pause();
+    completedCompareInputVideo.removeAttribute("src");
+    completedCompareInputVideo.load();
+  }
+  if (completedCompareOutputVideo) {
+    completedCompareOutputVideo.pause();
+    completedCompareOutputVideo.removeAttribute("src");
+    completedCompareOutputVideo.load();
+  }
+  updateCompareControls();
+}
+
+function applyCompareVideoLayout() {
+  if (!completedCompareModal || !completedCompareInputVideo || !completedCompareOutputVideo) return;
+  const iw = Number(completedCompareInputVideo.videoWidth || 0);
+  const ih = Number(completedCompareInputVideo.videoHeight || 0);
+  const ow = Number(completedCompareOutputVideo.videoWidth || 0);
+  const oh = Number(completedCompareOutputVideo.videoHeight || 0);
+
+  const ratios = [];
+  if (iw > 0 && ih > 0) ratios.push(iw / ih);
+  if (ow > 0 && oh > 0) ratios.push(ow / oh);
+  const avgRatio = ratios.length ? (ratios.reduce((a, b) => a + b, 0) / ratios.length) : (9 / 16);
+  const isPortrait = avgRatio < 0.95;
+
+  const vh = window.innerHeight || 900;
+  const targetPx = isPortrait ? Math.round(vh * 0.70) : Math.round(vh * 0.46);
+  const clampedPx = Math.max(280, Math.min(760, targetPx));
+  completedCompareModal.style.setProperty("--compare-video-height", `${clampedPx}px`);
+}
+
+function getCompareVideos() {
+  const list = [];
+  if (completedCompareInputVideo && completedCompareInputVideo.src) list.push(completedCompareInputVideo);
+  if (completedCompareOutputVideo && completedCompareOutputVideo.src) list.push(completedCompareOutputVideo);
+  return list;
+}
+
+function getCompareMasterVideo() {
+  if (completedCompareOutputVideo && completedCompareOutputVideo.src) return completedCompareOutputVideo;
+  if (completedCompareInputVideo && completedCompareInputVideo.src) return completedCompareInputVideo;
+  return null;
+}
+
+function updateCompareControls() {
+  const master = getCompareMasterVideo();
+  const videos = getCompareVideos();
+  const hasVideo = videos.length > 0;
+  const duration = (master && Number.isFinite(master.duration) && master.duration > 0)
+    ? master.duration
+    : Math.max(...videos.map(v => (Number.isFinite(v.duration) ? v.duration : 0)), 0);
+  const current = master ? Number(master.currentTime || 0) : 0;
+
+  if (compareProgress) {
+    compareProgress.disabled = !hasVideo || duration <= 0;
+    if (!compareSyncState.dragging && duration > 0) {
+      compareProgress.value = String(Math.round((current / duration) * 1000));
+    }
+  }
+  if (compareTimeLabel) {
+    compareTimeLabel.textContent = `${formatTime(current)} / ${formatTime(duration)}`;
+  }
+  if (comparePlayBtn) {
+    const anyPlaying = videos.some(v => !v.paused && !v.ended);
+    comparePlayBtn.textContent = anyPlaying ? "暂停" : "播放";
+    comparePlayBtn.disabled = !hasVideo;
+  }
+  if (compareMuteBtn) {
+    const muted = videos.length ? videos.every(v => v.muted) : true;
+    compareMuteBtn.textContent = muted ? "有声" : "静音";
+    compareMuteBtn.disabled = !hasVideo;
+  }
+}
+
+function setCompareMuted(muted) {
+  getCompareVideos().forEach((v) => {
+    v.muted = !!muted;
+  });
+  updateCompareControls();
+}
+
+async function setComparePlaying(playing) {
+  const videos = getCompareVideos();
+  if (!videos.length) return;
+  if (playing) {
+    await Promise.all(videos.map(async (v) => {
+      try { await v.play(); } catch (_) {}
+    }));
+  } else {
+    videos.forEach(v => v.pause());
+  }
+  updateCompareControls();
+}
+
+async function syncPlayFromSource(sourceVideo) {
+  if (compareSyncState.syncing) return;
+  compareSyncState.syncing = true;
+  try {
+    const videos = getCompareVideos();
+    await Promise.all(videos.map(async (v) => {
+      if (v === sourceVideo) return;
+      if (v.paused) {
+        try { await v.play(); } catch (_) {}
+      }
+    }));
+  } finally {
+    compareSyncState.syncing = false;
+  }
+  updateCompareControls();
+}
+
+function syncPauseFromSource(sourceVideo) {
+  if (compareSyncState.syncing) return;
+  compareSyncState.syncing = true;
+  try {
+    getCompareVideos().forEach((v) => {
+      if (v !== sourceVideo) v.pause();
+    });
+  } finally {
+    compareSyncState.syncing = false;
+  }
+  updateCompareControls();
+}
+
+function seekCompareTo(seconds) {
+  if (compareSyncState.syncing) return;
+  const t = Math.max(0, Number(seconds) || 0);
+  compareSyncState.syncing = true;
+  getCompareVideos().forEach((v) => {
+    if (Number.isFinite(v.duration) && t > v.duration) v.currentTime = v.duration;
+    else v.currentTime = t;
+  });
+  compareSyncState.syncing = false;
+  updateCompareControls();
+}
+
+function openCompletedCompareModal(clip) {
+  if (!completedCompareModal || !clip) return;
+  const outputName = String(clip.output_name || "").trim();
+  const inputName = String(clip.input_name || "").trim();
+  if (!outputName) {
+    showToast("未找到已剪辑视频文件", true);
+    return;
+  }
+
+  if (completedCompareTitle) {
+    const name = historyDisplayTitle(clip.original_name || outputName);
+    completedCompareTitle.textContent = `对比播放 · ${name}`;
+  }
+  if (completedCompareInputVideo) {
+    completedCompareInputVideo.muted = true;
+    if (inputName) {
+      completedCompareInputVideo.src = `/api/video_preview_file?scope=upload&name=${encodeURIComponent(inputName)}`;
+    } else {
+      completedCompareInputVideo.removeAttribute("src");
+    }
+    completedCompareInputVideo.load();
+  }
+  if (completedCompareOutputVideo) {
+    completedCompareOutputVideo.muted = true;
+    completedCompareOutputVideo.src = `/api/video_preview_file?scope=output&name=${encodeURIComponent(outputName)}`;
+    completedCompareOutputVideo.load();
+  }
+
+  completedCompareModal.classList.add("show");
+  applyCompareVideoLayout();
+  updateCompareControls();
+  if (!inputName) {
+    showToast("未找到对应原视频，仅可播放已完成剪辑", true, 2600);
+  }
 }
 
 function renderHistory(uploads) {
@@ -1098,6 +1323,94 @@ function renderHistory(uploads) {
   });
 }
 
+function renderCompletedClips(clips) {
+  if (!completedList) return;
+  const count = clips.length;
+  if (completedTabMeta) completedTabMeta.textContent = `${count} 个视频`;
+  if (!count) {
+    completedList.innerHTML = `<div style="color:#444;font-size:13px;padding:8px">暂无已完成剪辑</div>`;
+    return;
+  }
+
+  completedList.innerHTML = "";
+  const sorted = [...clips].sort((a, b) => Number(b.finished_time || 0) - Number(a.finished_time || 0));
+  const groups = new Map();
+  sorted.forEach((c) => {
+    const key = historyGroupKeyFromCaptureDate(c.capture_date);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(c);
+  });
+
+  const orderedGroupKeys = [...groups.keys()].sort(sortHistoryGroupKeysDesc);
+  orderedGroupKeys.forEach((groupKey) => {
+    const items = groups.get(groupKey) || [];
+    const groupEl = document.createElement("div");
+    groupEl.className = "history-group";
+    const barEl = document.createElement("button");
+    barEl.className = "history-group-bar";
+    barEl.type = "button";
+    barEl.innerHTML = `
+      <span class="history-group-date">${historyGroupLabel(groupKey)}</span>
+      <span class="history-group-meta">${items.length} 个视频</span>
+      <span class="history-group-chevron">▾</span>`;
+
+    const rowEl = document.createElement("div");
+    rowEl.className = "history-group-row";
+    groupEl.appendChild(barEl);
+    groupEl.appendChild(rowEl);
+
+    barEl.addEventListener("click", () => {
+      groupEl.classList.toggle("collapsed");
+    });
+
+    items.forEach((c) => {
+      const card = document.createElement("div");
+      card.className = "history-card has-done readonly";
+
+      const mins = Math.floor((Number(c.duration || 0)) / 60);
+      const secs = Math.round((Number(c.duration || 0)) % 60);
+      const title = historyDisplayTitle(c.original_name || c.output_name);
+      const tags = parseHistoryTagsFromName(c.original_name || c.output_name);
+      const finishDateStr = new Date(Number(c.finished_time || 0) * 1000).toLocaleDateString("zh-CN",
+        { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+      const captureLabel = normalizeCaptureDate(c.capture_date)
+        ? `拍摄 ${c.capture_date}`
+        : `拍摄日期未知 · 完成 ${finishDateStr}`;
+      const gymTagHtml = tags.gymLabel
+        ? `<span class="hc-tag gym" style="${tagStyle(gymTagColor(tags.gymKey || tags.gymLabel))}">${tags.gymLabel}</span>`
+        : "";
+      const gradeTagHtml = tags.grade
+        ? `<span class="hc-tag grade" style="${tagStyle(gradeTagColor(tags.grade))}">${tags.grade}</span>`
+        : "";
+      const paramLine = `剪辑参数：跟随缩放 ${formatClipZoomText(c.zoom)} · 平滑 ${formatClipSmoothText(c.smooth)}`;
+
+      card.innerHTML = `
+        <div class="hc-thumb-wrap">
+          <img src="${c.thumb_b64 ? "data:image/jpeg;base64," + c.thumb_b64 : ""}" alt="${c.output_name || "completed"}" />
+          <span class="hc-done-badge" title="已完成剪辑">✓</span>
+        </div>
+        <div class="hc-info">
+          <div class="hc-name" title="${c.original_name || c.output_name || ""}">${title}</div>
+          <div class="hc-meta">${mins}分${secs}秒 · ${c.width}×${c.height}</div>
+          <div class="hc-meta">${captureLabel}</div>
+          <div class="hc-params">${paramLine}</div>
+          <div class="hc-tags">
+            ${gymTagHtml}
+            ${gradeTagHtml}
+          </div>
+        </div>`;
+
+      card.addEventListener("click", () => {
+        openCompletedCompareModal(c);
+      });
+
+      rowEl.appendChild(card);
+    });
+
+    completedList.appendChild(groupEl);
+  });
+}
+
 async function selectHistoryUpload(meta, cardEl) {
   // 高亮选中卡片
   document.querySelectorAll(".history-card").forEach(c => c.classList.remove("active-history"));
@@ -1173,7 +1486,79 @@ async function selectHistoryUpload(meta, cardEl) {
   }
 }
 
-historyRefresh.addEventListener("click", loadHistory);
+if (historyRefresh) historyRefresh.addEventListener("click", loadHistory);
+if (historyToggle && historySection) {
+  historyToggle.addEventListener("click", () => {
+    historySection.classList.toggle("collapsed");
+  });
+}
+if (completedToggle && completedSection) {
+  completedToggle.addEventListener("click", () => {
+    completedSection.classList.toggle("collapsed");
+  });
+}
+if (completedCompareCloseBtn) {
+  completedCompareCloseBtn.addEventListener("click", closeCompletedCompareModal);
+}
+if (completedCompareModal) {
+  completedCompareModal.addEventListener("click", (e) => {
+    if (e.target === completedCompareModal) closeCompletedCompareModal();
+  });
+}
+if (completedCompareInputVideo) {
+  completedCompareInputVideo.addEventListener("loadedmetadata", applyCompareVideoLayout);
+  completedCompareInputVideo.addEventListener("loadedmetadata", updateCompareControls);
+  completedCompareInputVideo.addEventListener("timeupdate", updateCompareControls);
+  completedCompareInputVideo.addEventListener("play", () => syncPlayFromSource(completedCompareInputVideo));
+  completedCompareInputVideo.addEventListener("pause", () => syncPauseFromSource(completedCompareInputVideo));
+  completedCompareInputVideo.addEventListener("seeking", () => {
+    if (!compareSyncState.dragging && !compareSyncState.syncing) {
+      seekCompareTo(completedCompareInputVideo.currentTime || 0);
+    }
+  });
+}
+if (completedCompareOutputVideo) {
+  completedCompareOutputVideo.addEventListener("loadedmetadata", applyCompareVideoLayout);
+  completedCompareOutputVideo.addEventListener("loadedmetadata", updateCompareControls);
+  completedCompareOutputVideo.addEventListener("timeupdate", updateCompareControls);
+  completedCompareOutputVideo.addEventListener("play", () => syncPlayFromSource(completedCompareOutputVideo));
+  completedCompareOutputVideo.addEventListener("pause", () => syncPauseFromSource(completedCompareOutputVideo));
+  completedCompareOutputVideo.addEventListener("ended", () => setComparePlaying(false));
+  completedCompareOutputVideo.addEventListener("seeking", () => {
+    if (!compareSyncState.dragging && !compareSyncState.syncing) {
+      seekCompareTo(completedCompareOutputVideo.currentTime || 0);
+    }
+  });
+}
+if (comparePlayBtn) {
+  comparePlayBtn.addEventListener("click", async () => {
+    const anyPlaying = getCompareVideos().some(v => !v.paused && !v.ended);
+    await setComparePlaying(!anyPlaying);
+  });
+}
+if (compareMuteBtn) {
+  compareMuteBtn.addEventListener("click", () => {
+    const videos = getCompareVideos();
+    if (!videos.length) return;
+    const muted = videos.every(v => v.muted);
+    setCompareMuted(!muted);
+  });
+}
+if (compareProgress) {
+  compareProgress.addEventListener("input", () => {
+    compareSyncState.dragging = true;
+    const master = getCompareMasterVideo();
+    const duration = master && Number.isFinite(master.duration) ? master.duration : 0;
+    const ratio = Number(compareProgress.value || 0) / 1000;
+    const t = duration > 0 ? duration * ratio : 0;
+    seekCompareTo(t);
+  });
+  compareProgress.addEventListener("change", async () => {
+    compareSyncState.dragging = false;
+    updateCompareControls();
+  });
+}
+window.addEventListener("resize", applyCompareVideoLayout);
 
 // 页面加载时自动拉取历史
 loadHistory();

@@ -614,12 +614,84 @@
     }
 
     /* ── History Cards ── */
-    #history-list {
+    #history-list,
+    #completed-list {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 12px;
       min-height: 60px;
     }
+    .section-title-actions {
+      margin-left: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .section-count {
+      font-size: 11px;
+      color: #97a0b2;
+      margin-right: 4px;
+    }
+    .title-icon-btn {
+      width: 24px;
+      height: 24px;
+      border: none;
+      background: none;
+      color: #656d7e;
+      border-radius: 6px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      line-height: 1;
+    }
+    .title-icon-btn:hover {
+      color: #bcc6db;
+      background: rgba(120, 131, 150, 0.14);
+    }
+    .section-collapse-btn .chev {
+      transition: transform 0.16s ease;
+      display: inline-block;
+    }
+    .card.collapsed .section-collapse-btn .chev {
+      transform: rotate(-90deg);
+    }
+    .section-body {
+      padding-top: 2px;
+    }
+    .card.collapsed .section-body {
+      display: none;
+    }
+    .history-card.readonly {
+      cursor: default;
+    }
+    .history-card.readonly:hover {
+      transform: none;
+      border-color: #6c63ff55;
+    }
+    .history-group-header {
+      width: 100%;
+      border: 1px solid rgba(188, 194, 205, 0.18);
+      background: rgba(112, 119, 133, 0.16);
+      border-radius: 10px;
+      padding: 9px 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: #d3d9e5;
+    }
+    .history-group-header-title {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+    }
+    .history-group-header-meta {
+      margin-left: auto;
+      font-size: 11px;
+      color: #b6bece;
+    }
+    .history-group-header-note { color: #8ab4ff; font-size: 12px; }
     .history-group {
       border: none;
       border-radius: 10px;
@@ -712,6 +784,12 @@
     .history-card .hc-meta {
       font-size: 11px;
       color: #8c94a8;
+    }
+    .history-card .hc-params {
+      margin-top: 2px;
+      font-size: 11px;
+      color: #8fc0ff;
+      line-height: 1.35;
     }
     .history-card .hc-tags {
       display: flex;
@@ -893,6 +971,75 @@
       cursor: pointer;
       font-size: 18px;
       line-height: 1;
+    }
+    .compare-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      align-items: start;
+    }
+    @media (max-width: 860px) {
+      .compare-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+    .compare-panel {
+      border: 1px solid #2a2a38;
+      border-radius: 10px;
+      padding: 10px;
+      background: #171722;
+    }
+    .compare-panel-title {
+      font-size: 12px;
+      color: #9aa3b8;
+      margin-bottom: 8px;
+      font-weight: 600;
+      letter-spacing: 0.15px;
+    }
+    .compare-panel video {
+      width: 100%;
+      border-radius: 8px;
+      background: #0a0a0f;
+      border: 1px solid #2b2b3a;
+      display: block;
+      object-fit: contain;
+      height: var(--compare-video-height, 62vh);
+      max-height: 72vh;
+    }
+    .compare-control-bar {
+      margin-top: 12px;
+      border: 1px solid #2a2a38;
+      border-radius: 10px;
+      background: #171722;
+      padding: 10px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .compare-ctrl-btn {
+      border: 1px solid #343446;
+      background: #1f1f2b;
+      color: #d6dbeb;
+      border-radius: 8px;
+      padding: 7px 11px;
+      font-size: 12px;
+      cursor: pointer;
+      min-width: 74px;
+    }
+    .compare-ctrl-btn:hover {
+      border-color: #4d5270;
+      background: #252538;
+    }
+    .compare-time {
+      font-size: 12px;
+      color: #aeb6c8;
+      min-width: 90px;
+      text-align: center;
+    }
+    .compare-progress {
+      flex: 1 1 320px;
+      min-width: 180px;
     }
     #corr-canvas {
       width: 100%;
@@ -1090,14 +1237,35 @@
   <div class="card" id="history-section">
     <div class="card-title" style="margin-bottom:14px">
       <span>🗂</span> 历史上传
-      <button id="history-refresh" title="刷新" style="margin-left:auto;background:none;border:none;color:#555;cursor:pointer;font-size:16px;padding:0 4px">↻</button>
+      <div class="section-title-actions">
+        <button id="history-refresh" class="title-icon-btn" title="刷新">↻</button>
+        <button id="history-toggle" class="title-icon-btn section-collapse-btn" title="折叠/展开"><span class="chev">▾</span></button>
+      </div>
     </div>
-    <div id="history-list">
-      <div style="color:#444;font-size:13px;padding:8px">暂无历史上传</div>
+    <div class="section-body" id="history-content">
+      <div id="history-list">
+        <div style="color:#444;font-size:13px;padding:8px">暂无历史上传</div>
+      </div>
     </div>
   </div>
 
-  <!-- ② 设定追踪目标（紧凑两栏布局） -->
+  <!-- ② 已完成剪辑 -->
+  <div class="card" id="completed-section">
+    <div class="card-title" style="margin-bottom:14px">
+      <span>✅</span> 已完成剪辑
+      <div class="section-title-actions">
+        <span class="section-count" id="completed-tab-meta">0 个视频</span>
+        <button id="completed-toggle" class="title-icon-btn section-collapse-btn" title="折叠/展开"><span class="chev">▾</span></button>
+      </div>
+    </div>
+    <div class="section-body" id="completed-content">
+      <div id="completed-list">
+        <div style="color:#444;font-size:13px;padding:8px">暂无已完成剪辑</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ③ 设定追踪目标（紧凑两栏布局） -->
   <div class="card" id="reference-card" style="display:none">
     <div class="card-title">
       <span>🎯</span> 设定追踪目标
@@ -1352,6 +1520,35 @@
     <div class="corr-actions">
       <button id="corr-save-btn" class="primary-btn">保存纠偏并刷新预览</button>
       <button id="corr-remove-btn" class="danger-btn">清除该帧纠偏</button>
+    </div>
+  </div>
+</div>
+
+<!-- Completed Compare Modal -->
+<div id="completed-compare-modal" class="modal-mask">
+  <div class="modal-card" style="width:min(1100px,100%)">
+    <div class="modal-head">
+      <div>
+        <div class="mh-title" id="completed-compare-title">对比播放</div>
+        <div class="mh-sub">左侧原视频，右侧已完成剪辑</div>
+      </div>
+      <button id="completed-compare-close-btn" class="modal-close" title="关闭">×</button>
+    </div>
+    <div class="compare-grid">
+      <div class="compare-panel">
+        <div class="compare-panel-title">原视频</div>
+        <video id="completed-compare-input-video" controls preload="metadata"></video>
+      </div>
+      <div class="compare-panel">
+        <div class="compare-panel-title">已完成剪辑</div>
+        <video id="completed-compare-output-video" controls preload="metadata"></video>
+      </div>
+    </div>
+    <div class="compare-control-bar">
+      <button id="compare-play-btn" class="compare-ctrl-btn" type="button">播放</button>
+      <button id="compare-mute-btn" class="compare-ctrl-btn" type="button">静音</button>
+      <span class="compare-time" id="compare-time-label">00:00 / 00:00</span>
+      <input id="compare-progress" class="compare-progress" type="range" min="0" max="1000" value="0" step="1" />
     </div>
   </div>
 </div>

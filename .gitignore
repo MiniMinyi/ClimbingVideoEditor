@@ -8,6 +8,7 @@ __pycache__/
 # Local runtime data (privacy sensitive)
 uploads/
 output/
+temp/
 xhs_screenshots/
 
 # Local model weights (large binaries)

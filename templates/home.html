@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ClimbingVideoEditor</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+      background: #0f0f12;
+      color: #e8e8f0;
+      min-height: 100vh;
+    }
+    .app-header {
+      width: 100%;
+      padding: 20px 40px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      border-bottom: 1px solid #1e1e28;
+      background: #0c0c10;
+    }
+    .app-header .logo { font-size: 28px; }
+    .app-header h1 { font-size: 18px; font-weight: 600; letter-spacing: -0.3px; }
+    .app-header .subtitle { font-size: 12px; color: #666; margin-top: 2px; }
+
+    .main {
+      max-width: 1100px;
+      margin: 0 auto;
+      padding: 34px 24px 42px;
+    }
+    .hero {
+      background: linear-gradient(135deg, #171722, #12121a);
+      border: 1px solid #232334;
+      border-radius: 14px;
+      padding: 24px;
+      margin-bottom: 20px;
+    }
+    .hero h2 {
+      font-size: 26px;
+      letter-spacing: -0.5px;
+      margin-bottom: 8px;
+      color: #f1f4ff;
+    }
+    .hero p {
+      color: #9ba4ba;
+      line-height: 1.7;
+      font-size: 14px;
+      max-width: 740px;
+    }
+
+    .tool-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+    @media (max-width: 850px) {
+      .tool-grid { grid-template-columns: 1fr; }
+    }
+
+    .tool-card {
+      background: #16161c;
+      border: 1px solid #232334;
+      border-radius: 14px;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      min-height: 232px;
+    }
+    .tool-card .icon { font-size: 24px; margin-bottom: 10px; }
+    .tool-card h3 {
+      font-size: 18px;
+      font-weight: 650;
+      color: #e8ebf8;
+      margin-bottom: 8px;
+    }
+    .tool-card p {
+      color: #9ca5bb;
+      font-size: 13px;
+      line-height: 1.7;
+      flex: 1;
+      margin-bottom: 16px;
+    }
+    .tool-card a {
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 42px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      font-size: 14px;
+      font-weight: 600;
+      transition: transform 0.12s ease, opacity 0.2s;
+    }
+    .tool-card a:hover { transform: translateY(-1px); opacity: 0.95; }
+
+    .smart-btn {
+      color: #e7e7ff;
+      background: linear-gradient(135deg, #5f57e8, #7c3aed);
+      border-color: rgba(167, 139, 250, 0.45);
+    }
+    .multi-btn {
+      color: #d7ffe5;
+      background: linear-gradient(135deg, #14633d, #0f7a67);
+      border-color: rgba(74, 222, 128, 0.35);
+    }
+
+    .foot-note {
+      margin-top: 14px;
+      color: #70778b;
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+  <header class="app-header">
+    <div class="logo">🧗</div>
+    <div>
+      <h1>ClimbingVideoEditor</h1>
+      <div class="subtitle">多功能攀岩视频剪辑工作台</div>
+    </div>
+  </header>
+
+  <main class="main">
+    <section class="hero">
+      <h2>选择你的剪辑模式</h2>
+      <p>在同一窗口中切换不同功能页面。先进入对应工具，再开始具体操作。</p>
+    </section>
+
+    <section class="tool-grid">
+      <article class="tool-card">
+        <div class="icon">🎯</div>
+        <h3>智能跟随剪辑</h3>
+        <p>上传视频后自动识别攀岩者，支持关键帧预览与手动纠偏，配合缩放、平滑、跟随策略参数，一键生成可下载成片并保留音轨。</p>
+        <a class="smart-btn" href="/smart-follow">进入智能跟随剪辑</a>
+      </article>
+
+      <article class="tool-card">
+        <div class="icon">🧰</div>
+        <h3>多功能剪辑工具</h3>
+        <p>用于通用编辑场景：支持打码、片段控制速度、配音功能。当前先提供页面框架，后续我们会继续细化具体交互和处理流程。</p>
+        <a class="multi-btn" href="/multi-tool">进入多功能剪辑</a>
+      </article>
+    </section>
+
+    <div class="foot-note">提示：页面跳转均在当前窗口内完成，不会新开标签页。</div>
+  </main>
+</body>
+</html>

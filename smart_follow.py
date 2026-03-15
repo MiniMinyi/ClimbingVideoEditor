@@ -52,8 +52,10 @@ app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 * 1024 * 1024  # 4GB 上限
 
 UPLOAD_DIR = BASE_DIR / "uploads"
 OUTPUT_DIR = BASE_DIR / "output"
+TEMP_DIR = BASE_DIR / "temp"
 UPLOAD_DIR.mkdir(exist_ok=True)
 OUTPUT_DIR.mkdir(exist_ok=True)
+TEMP_DIR.mkdir(exist_ok=True)
 
 # 全局任务状态
 tasks: dict = {}
@@ -359,6 +361,427 @@ def frame_to_jpeg_b64(frame):
     import base64
     _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
     return base64.b64encode(buf).decode("utf-8")
+
+
+def pixelate_roi(frame, x1, y1, x2, y2, block_size):
+    """对指定区域做马赛克。"""
+    h, w = frame.shape[:2]
+    x1 = max(0, min(w - 1, int(x1)))
+    y1 = max(0, min(h - 1, int(y1)))
+    x2 = max(0, min(w, int(x2)))
+    y2 = max(0, min(h, int(y2)))
+    if x2 <= x1 or y2 <= y1:
+        return
+    roi = frame[y1:y2, x1:x2]
+    if roi.size == 0:
+        return
+    bs = max(2, int(block_size))
+    small_w = max(1, (x2 - x1) // bs)
+    small_h = max(1, (y2 - y1) // bs)
+    tiny = cv2.resize(roi, (small_w, small_h), interpolation=cv2.INTER_LINEAR)
+    mosaic = cv2.resize(tiny, (x2 - x1, y2 - y1), interpolation=cv2.INTER_NEAREST)
+    frame[y1:y2, x1:x2] = mosaic
+
+
+_face_cascade = None
+
+
+def get_face_cascade():
+    """懒加载 OpenCV 正脸检测器。"""
+    global _face_cascade
+    if _face_cascade is not None:
+        return _face_cascade
+    try:
+        cascade_path = str(Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml")
+        face = cv2.CascadeClassifier(cascade_path)
+        if face.empty():
+            _face_cascade = None
+        else:
+            _face_cascade = face
+    except Exception:
+        _face_cascade = None
+    return _face_cascade
+
+
+def detect_frontal_faces(frame):
+    """检测明显正脸（用于多功能剪辑时间轴标识）。"""
+    face = get_face_cascade()
+    if face is None or frame is None:
+        return []
+    try:
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        boxes = face.detectMultiScale(
+            gray,
+            scaleFactor=1.12,
+            minNeighbors=5,
+            minSize=(26, 26),
+            flags=cv2.CASCADE_SCALE_IMAGE,
+        )
+        return boxes if boxes is not None else []
+    except Exception:
+        return []
+
+
+def _bbox_iou(a, b):
+    ax1, ay1, ax2, ay2 = a
+    bx1, by1, bx2, by2 = b
+    ix1 = max(ax1, bx1)
+    iy1 = max(ay1, by1)
+    ix2 = min(ax2, bx2)
+    iy2 = min(ay2, by2)
+    iw = max(0, ix2 - ix1)
+    ih = max(0, iy2 - iy1)
+    inter = iw * ih
+    if inter <= 0:
+        return 0.0
+    a_area = max(1, (ax2 - ax1) * (ay2 - ay1))
+    b_area = max(1, (bx2 - bx1) * (by2 - by1))
+    return float(inter / max(1.0, a_area + b_area - inter))
+
+
+@app.route("/api/multi/auto_suggest_passers", methods=["GET"])
+def multi_auto_suggest_passers():
+    """
+    自动推荐路人马赛克片段（固定机位启发式）：
+    - 基于背景建模的前景运动框
+    - 聚合为短时轨迹，筛出更像“经过镜头前的路人”的目标
+    """
+    scope = str(request.args.get("scope", "")).strip().lower()
+    name = str(request.args.get("name", "")).strip()
+    sensitivity = str(request.args.get("sensitivity", "standard")).strip().lower()
+    debug = str(request.args.get("debug", "")).strip().lower() in {"1", "true", "yes", "on"}
+    if sensitivity not in {"conservative", "standard", "aggressive"}:
+        sensitivity = "standard"
+
+    src_path, err = resolve_multi_source_video(scope, name)
+    if err:
+        return jsonify({"error": err}), 400
+
+    cap = cv2.VideoCapture(str(src_path))
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+    if frame_count <= 0 or width <= 0 or height <= 0:
+        cap.release()
+        return jsonify({"error": "无法读取视频信息"}), 400
+
+    video_duration = frame_count / fps if fps > 0 else 0.0
+    prof = {
+        "conservative": {
+            "scan_fps": 3.0, "var_threshold": 30, "min_area": 0.028, "max_area": 0.68,
+            "min_w": 32, "min_h": 50, "near_bottom_ratio": 0.56, "near_side_ratio": 0.18,
+            "match_iou": 0.28, "dur_min": 0.45, "dur_max": 6.0, "travel_min": 0.08,
+            "size": "large",
+        },
+        "standard": {
+            "scan_fps": 5.0, "var_threshold": 24, "min_area": 0.018, "max_area": 0.68,
+            "min_w": 28, "min_h": 42, "near_bottom_ratio": 0.52, "near_side_ratio": 0.20,
+            "match_iou": 0.20, "dur_min": 0.35, "dur_max": 7.5, "travel_min": 0.05,
+            "size": "large",
+        },
+        "aggressive": {
+            "scan_fps": 8.0, "var_threshold": 18, "min_area": 0.012, "max_area": 0.72,
+            "min_w": 24, "min_h": 34, "near_bottom_ratio": 0.46, "near_side_ratio": 0.25,
+            "match_iou": 0.14, "dur_min": 0.28, "dur_max": 9.0, "travel_min": 0.02,
+            "size": "large",
+        },
+    }
+    p = prof[sensitivity]
+    sample_step = max(1, int(round(fps / p["scan_fps"])))
+    bg = cv2.createBackgroundSubtractorMOG2(
+        history=360, varThreshold=p["var_threshold"], detectShadows=False
+    )
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+
+    tracks = []
+    next_tid = 1
+    active = {}
+    frame_idx = 0
+    debug_stats = {
+        "sampled_frames": 0,
+        "contours_total": 0,
+        "kept_after_area": 0,
+        "kept_after_size": 0,
+        "kept_after_position": 0,
+        "detections_total": 0,
+        "tracks_created": 0,
+        "tracks_updated": 0,
+        "tracks_finalized_from_active": 0,
+        "tracks_total_after_finalize": 0,
+        "tracks_rejected_too_short_or_long": 0,
+        "tracks_rejected_union_area_small": 0,
+        "tracks_rejected_low_travel": 0,
+        "suggestions_before_merge": 0,
+        "suggestions_after_merge": 0,
+    }
+    frame_logs = []
+
+    def _new_track(rect, t_sec):
+        nonlocal next_tid
+        tid = next_tid
+        next_tid += 1
+        debug_stats["tracks_created"] += 1
+        x1, y1, x2, y2 = rect
+        active[tid] = {
+            "id": tid,
+            "start": t_sec,
+            "end": t_sec,
+            "boxes": [(x1, y1, x2, y2)],
+            "times": [t_sec],
+        }
+
+    def _update_track(tid, rect, t_sec):
+        x1, y1, x2, y2 = rect
+        tr = active[tid]
+        tr["end"] = t_sec
+        tr["boxes"].append((x1, y1, x2, y2))
+        tr["times"].append(t_sec)
+        debug_stats["tracks_updated"] += 1
+
+    def _finalize_missing(updated_ids):
+        stale = [tid for tid in active.keys() if tid not in updated_ids]
+        for tid in stale:
+            tracks.append(active.pop(tid))
+            debug_stats["tracks_finalized_from_active"] += 1
+
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        if frame_idx % sample_step != 0:
+            frame_idx += 1
+            continue
+
+        debug_stats["sampled_frames"] += 1
+        t_sec = frame_idx / fps
+        fg = bg.apply(frame)
+        fg = cv2.medianBlur(fg, 5)
+        _, fg = cv2.threshold(fg, 210, 255, cv2.THRESH_BINARY)
+        fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, kernel, iterations=1)
+        fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, kernel, iterations=2)
+
+        contours, _ = cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        debug_stats["contours_total"] += len(contours)
+        detections = []
+        area_pass = 0
+        size_pass = 0
+        pos_pass = 0
+        for c in contours:
+            x, y, w, h = cv2.boundingRect(c)
+            area = w * h
+            area_ratio = area / float(width * height)
+            if area_ratio < p["min_area"] or area_ratio > p["max_area"]:
+                continue
+            area_pass += 1
+            if w < p["min_w"] or h < p["min_h"]:
+                continue
+            size_pass += 1
+            # 路人通常经过画面下半区或横向穿越边缘
+            cx = x + w / 2.0
+            cy = y + h / 2.0
+            near_bottom = cy > height * p["near_bottom_ratio"]
+            near_side = cx < width * p["near_side_ratio"] or cx > width * (1.0 - p["near_side_ratio"])
+            if not (near_bottom or near_side):
+                continue
+            pos_pass += 1
+            detections.append((x, y, x + w, y + h))
+        debug_stats["kept_after_area"] += area_pass
+        debug_stats["kept_after_size"] += size_pass
+        debug_stats["kept_after_position"] += pos_pass
+        debug_stats["detections_total"] += len(detections)
+        if debug and len(frame_logs) < 120:
+            frame_logs.append({
+                "t": round(float(t_sec), 3),
+                "contours": int(len(contours)),
+                "area_pass": int(area_pass),
+                "size_pass": int(size_pass),
+                "position_pass": int(pos_pass),
+                "detections": int(len(detections)),
+                "active_tracks_before_match": int(len(active)),
+            })
+
+        updated = set()
+        used_det = set()
+        for tid, tr in list(active.items()):
+            last = tr["boxes"][-1]
+            best_iou = 0.0
+            best_idx = -1
+            for i, det in enumerate(detections):
+                if i in used_det:
+                    continue
+                ov = _bbox_iou(last, det)
+                if ov > best_iou:
+                    best_iou = ov
+                    best_idx = i
+            if best_idx >= 0 and best_iou >= p["match_iou"]:
+                _update_track(tid, detections[best_idx], t_sec)
+                used_det.add(best_idx)
+                updated.add(tid)
+
+        _finalize_missing(updated)
+
+        for i, det in enumerate(detections):
+            if i in used_det:
+                continue
+            _new_track(det, t_sec)
+        frame_idx += 1
+
+    cap.release()
+    tracks.extend(active.values())
+    debug_stats["tracks_total_after_finalize"] = int(len(tracks))
+
+    suggestions = []
+    for tr in tracks:
+        times = tr["times"]
+        if len(times) < 2:
+            continue
+        track_duration = times[-1] - times[0]
+        # 更像“经过镜头前”：短时快速遮挡
+        if track_duration < p["dur_min"] or track_duration > p["dur_max"]:
+            debug_stats["tracks_rejected_too_short_or_long"] += 1
+            continue
+
+        xs1 = [b[0] for b in tr["boxes"]]
+        ys1 = [b[1] for b in tr["boxes"]]
+        xs2 = [b[2] for b in tr["boxes"]]
+        ys2 = [b[3] for b in tr["boxes"]]
+        ux1, uy1, ux2, uy2 = min(xs1), min(ys1), max(xs2), max(ys2)
+        bw = max(1, ux2 - ux1)
+        bh = max(1, uy2 - uy1)
+        area_ratio = (bw * bh) / float(width * height)
+        if area_ratio < max(0.016, p["min_area"] * 0.9):
+            debug_stats["tracks_rejected_union_area_small"] += 1
+            continue
+
+        # 横向位移越大，越像路过镜头
+        cxs = [0.5 * (b[0] + b[2]) for b in tr["boxes"]]
+        travel_x = (max(cxs) - min(cxs)) / float(width)
+        if travel_x < p["travel_min"] and track_duration > 2.5:
+            debug_stats["tracks_rejected_low_travel"] += 1
+            continue
+
+        pad_x = int(round(bw * 0.09))
+        pad_y = int(round(bh * 0.09))
+        x1 = max(0, ux1 - pad_x)
+        y1 = max(0, uy1 - pad_y)
+        x2 = min(width, ux2 + pad_x)
+        y2 = min(height, uy2 + pad_y)
+        if x2 <= x1 or y2 <= y1:
+            continue
+
+        start = max(0.0, times[0] - 0.18)
+        end = min(frame_count / fps, times[-1] + 0.18)
+        suggestions.append({
+            "start_time": round(float(start), 3),
+            "end_time": round(float(end), 3),
+            "regions": [{
+                "x": round(float(x1 / width), 5),
+                "y": round(float(y1 / height), 5),
+                "w": round(float((x2 - x1) / width), 5),
+                "h": round(float((y2 - y1) / height), 5),
+            }],
+            "size": p["size"],
+            "score": round(float(min(1.0, 0.45 + area_ratio + travel_x)), 3),
+        })
+    debug_stats["suggestions_before_merge"] = int(len(suggestions))
+
+    suggestions.sort(key=lambda s: (s["start_time"], s["end_time"]))
+    merged = []
+    for s in suggestions:
+        if not merged:
+            merged.append(s)
+            continue
+        prev = merged[-1]
+        if s["start_time"] <= prev["end_time"] + 0.15:
+            prev["end_time"] = max(prev["end_time"], s["end_time"])
+            a = prev["regions"][0]
+            b = s["regions"][0]
+            nx1 = min(a["x"], b["x"])
+            ny1 = min(a["y"], b["y"])
+            nx2 = max(a["x"] + a["w"], b["x"] + b["w"])
+            ny2 = max(a["y"] + a["h"], b["y"] + b["h"])
+            prev["regions"][0] = {
+                "x": round(nx1, 5),
+                "y": round(ny1, 5),
+                "w": round(max(0.0, nx2 - nx1), 5),
+                "h": round(max(0.0, ny2 - ny1), 5),
+            }
+            prev["score"] = round(max(prev.get("score", 0), s.get("score", 0)), 3)
+        else:
+            merged.append(s)
+    debug_stats["suggestions_after_merge"] = int(len(merged))
+
+    eta_by_level = {
+        "conservative": int(max(2, round(video_duration * 0.14 + 2))),
+        "standard": int(max(3, round(video_duration * 0.26 + 3))),
+        "aggressive": int(max(4, round(video_duration * 0.42 + 4))),
+    }
+
+    resp = {
+        "ok": True,
+        "video_name": name,
+        "sensitivity": sensitivity,
+        "eta_by_level": eta_by_level,
+        "count": len(merged),
+        "suggestions": merged[:20],
+    }
+    if debug:
+        resp["debug"] = {
+            "video": {
+                "fps": round(float(fps), 3),
+                "frame_count": int(frame_count),
+                "duration_sec": round(float(video_duration), 3),
+                "width": int(width),
+                "height": int(height),
+            },
+            "params": {
+                "sample_step": int(sample_step),
+                "scan_fps": float(p["scan_fps"]),
+                "var_threshold": int(p["var_threshold"]),
+                "min_area": float(p["min_area"]),
+                "max_area": float(p["max_area"]),
+                "min_w": int(p["min_w"]),
+                "min_h": int(p["min_h"]),
+                "near_bottom_ratio": float(p["near_bottom_ratio"]),
+                "near_side_ratio": float(p["near_side_ratio"]),
+                "match_iou": float(p["match_iou"]),
+                "dur_min": float(p["dur_min"]),
+                "dur_max": float(p["dur_max"]),
+                "travel_min": float(p["travel_min"]),
+            },
+            "stats": debug_stats,
+            "frame_logs_head": frame_logs[:40],
+            "frame_logs_tail": frame_logs[-12:] if len(frame_logs) > 12 else frame_logs,
+        }
+    return jsonify(resp)
+
+
+def make_video_thumbnail_b64(video_path, target_width=160):
+    """读取视频首帧并生成 base64 缩略图。"""
+    try:
+        cap = cv2.VideoCapture(str(video_path))
+        ret, frame = cap.read()
+        cap.release()
+        if not ret or frame is None:
+            return None
+        h, w = frame.shape[:2]
+        if w <= 0 or h <= 0:
+            return None
+        thumb_h = max(1, int(target_width * h / w))
+        thumb = cv2.resize(frame, (target_width, thumb_h))
+        return frame_to_jpeg_b64(thumb)
+    except Exception:
+        return None
+
+
+def parse_capture_date_from_name(name):
+    """从命名规则中提取拍摄日期：YYYYMMDD_xxx -> YYYY-MM-DD。"""
+    stem = Path(str(name or "")).stem
+    m = re.match(r"^(\d{4})(\d{2})(\d{2})(?:_|$)", stem)
+    if not m:
+        return ""
+    return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
 
 
 def sanitize_upload_basename(name):
@@ -819,8 +1242,18 @@ def merge_original_audio(tmp_video_path, src_video_path, out_video_path):
 # ── 路由 ──────────────────────────────────────────────────────────
 
 @app.route("/")
-def index():
-    return render_template("index.html", has_yolo=HAS_YOLO, device=DEVICE)
+def home():
+    return render_template("home.html")
+
+
+@app.route("/smart-follow")
+def smart_follow_page():
+    return render_template("smart_follow.html", has_yolo=HAS_YOLO, device=DEVICE)
+
+
+@app.route("/multi-tool")
+def multi_tool_page():
+    return render_template("multi_tool.html")
 
 
 @app.route("/api/upload", methods=["POST"])
@@ -1000,12 +1433,7 @@ def list_uploads():
                         meta_file.write_text(json.dumps(meta, ensure_ascii=False))
                     except Exception:
                         pass
-            cap = cv2.VideoCapture(str(video_path))
-            ret, frame = cap.read()
-            cap.release()
-            thumb_b64 = frame_to_jpeg_b64(
-                cv2.resize(frame, (160, int(160 * meta["height"] / meta["width"])))
-            ) if ret else None
+            thumb_b64 = make_video_thumbnail_b64(video_path)
             meta["thumb_b64"] = thumb_b64
             has_output = video_path.name in done_input_names
             if not has_output:
@@ -1018,6 +1446,442 @@ def list_uploads():
         except Exception:
             continue
     return jsonify({"uploads": results})
+
+
+@app.route("/api/completed_clips", methods=["GET"])
+def list_completed_clips():
+    """扫描 output/ 下已完成剪辑，返回成片列表与参数摘要。"""
+    VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".webm"}
+
+    upload_capture_map = {}
+    for meta_file in UPLOAD_DIR.glob("*.json"):
+        try:
+            meta = json.loads(meta_file.read_text())
+        except Exception:
+            continue
+        video_file = str(meta.get("video_file", "")).strip()
+        capture_date = str(meta.get("capture_date", "")).strip()
+        if video_file and capture_date:
+            upload_capture_map[video_file] = capture_date
+
+    results = []
+    run_files = sorted(OUTPUT_DIR.glob("*_run.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for run_file in run_files:
+        try:
+            run_meta = json.loads(run_file.read_text())
+        except Exception:
+            continue
+
+        status = str(run_meta.get("status", "")).strip().lower()
+        if status and status != "done":
+            continue
+
+        output_video_raw = str(run_meta.get("output_video", "")).strip()
+        candidate_paths = []
+        if output_video_raw:
+            p = Path(output_video_raw)
+            if p.is_absolute():
+                candidate_paths.append(p)
+            else:
+                candidate_paths.append((OUTPUT_DIR / p).resolve())
+                candidate_paths.append((run_file.parent / p).resolve())
+        stem = run_file.stem[:-4] if run_file.stem.endswith("_run") else run_file.stem
+        candidate_paths.extend(sorted(OUTPUT_DIR.glob(f"{stem}_follow*.mp4")))
+
+        output_path = None
+        for cand in candidate_paths:
+            try:
+                rp = Path(cand).resolve()
+            except Exception:
+                continue
+            if rp.exists() and rp.suffix.lower() in VIDEO_EXTS:
+                output_path = rp
+                break
+        if output_path is None:
+            continue
+
+        input_video_raw = str(run_meta.get("input_video", "")).strip()
+        input_name = Path(input_video_raw).name if input_video_raw else ""
+        original_name = str((run_meta.get("video_meta") or {}).get("original_name", "")).strip() or input_name or output_path.name
+        capture_date = (
+            str(run_meta.get("capture_date", "")).strip()
+            or upload_capture_map.get(input_name, "")
+            or parse_capture_date_from_name(original_name)
+        )
+        params = run_meta.get("params") or {}
+        zoom = params.get("zoom")
+        smooth = params.get("smooth")
+        finished_at = float(run_meta.get("finished_at") or 0.0) or output_path.stat().st_mtime
+        duration = float((run_meta.get("video_meta") or {}).get("duration_sec") or 0.0)
+        out_res = run_meta.get("output_resolution") or {}
+        out_w = int(out_res.get("width") or 0)
+        out_h = int(out_res.get("height") or 0)
+
+        if out_w <= 0 or out_h <= 0:
+            vm = run_meta.get("video_meta") or {}
+            out_w = int(vm.get("width") or 0)
+            out_h = int(vm.get("height") or 0)
+
+        results.append({
+            "run_name": run_file.name,
+            "input_name": input_name,
+            "output_name": output_path.name,
+            "output_path": str(output_path),
+            "original_name": original_name,
+            "capture_date": capture_date,
+            "finished_time": finished_at,
+            "duration": round(duration, 2),
+            "width": out_w,
+            "height": out_h,
+            "zoom": zoom,
+            "smooth": smooth,
+            "thumb_b64": make_video_thumbnail_b64(output_path),
+        })
+
+    return jsonify({"clips": results})
+
+
+@app.route("/api/video_file", methods=["GET"])
+def serve_video_file():
+    """按名称读取 uploads/output 下视频文件（用于前端播放器）。"""
+    scope = str(request.args.get("scope", "")).strip().lower()
+    name = str(request.args.get("name", "")).strip()
+    video_exts = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".webm"}
+
+    if scope not in {"upload", "output"}:
+        return jsonify({"error": "scope 必须是 upload 或 output"}), 400
+    if not name:
+        return jsonify({"error": "缺少 name"}), 400
+    # 仅允许纯文件名，避免路径穿越
+    if Path(name).name != name or "/" in name or "\\" in name:
+        return jsonify({"error": "非法文件名"}), 400
+
+    base_dir = UPLOAD_DIR if scope == "upload" else OUTPUT_DIR
+    target = (base_dir / name).resolve()
+    try:
+        target.relative_to(base_dir.resolve())
+    except ValueError:
+        return jsonify({"error": "非法路径"}), 403
+
+    if target.suffix.lower() not in video_exts:
+        return jsonify({"error": "仅支持视频文件"}), 400
+    if not target.exists() or not target.is_file():
+        return jsonify({"error": "文件不存在"}), 404
+
+    return send_file(str(target), conditional=True)
+
+
+@app.route("/api/video_preview_file", methods=["GET"])
+def serve_video_preview_file():
+    """
+    对比弹窗专用视频源：
+    - upload: 直接返回原视频
+    - output: 若编码不兼容浏览器，自动转码 H.264 并缓存后返回
+    """
+    scope = str(request.args.get("scope", "")).strip().lower()
+    name = str(request.args.get("name", "")).strip()
+    video_exts = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".webm"}
+
+    if scope not in {"upload", "output"}:
+        return jsonify({"error": "scope 必须是 upload 或 output"}), 400
+    if not name:
+        return jsonify({"error": "缺少 name"}), 400
+    if Path(name).name != name or "/" in name or "\\" in name:
+        return jsonify({"error": "非法文件名"}), 400
+
+    base_dir = UPLOAD_DIR if scope == "upload" else OUTPUT_DIR
+    src = (base_dir / name).resolve()
+    try:
+        src.relative_to(base_dir.resolve())
+    except ValueError:
+        return jsonify({"error": "非法路径"}), 403
+    if src.suffix.lower() not in video_exts:
+        return jsonify({"error": "仅支持视频文件"}), 400
+    if not src.exists() or not src.is_file():
+        return jsonify({"error": "文件不存在"}), 404
+
+    if scope == "upload":
+        return send_file(str(src), conditional=True)
+
+    # output: 统一转为 H.264 预览文件，避免浏览器对 mp4v 等编码兼容问题
+    preview_dir = (OUTPUT_DIR / ".web_preview").resolve()
+    preview_dir.mkdir(parents=True, exist_ok=True)
+    preview_name = f"{src.stem}_web.mp4"
+    preview_path = (preview_dir / preview_name).resolve()
+    try:
+        preview_path.relative_to(preview_dir)
+    except ValueError:
+        return jsonify({"error": "非法预览路径"}), 403
+
+    need_transcode = (not preview_path.exists()) or (preview_path.stat().st_mtime < src.stat().st_mtime)
+    if need_transcode:
+        try:
+            cmd = [
+                "ffmpeg", "-y",
+                "-i", str(src),
+                "-map", "0:v:0",
+                "-map", "0:a:0?",
+                "-c:v", "libx264",
+                "-preset", "veryfast",
+                "-crf", "23",
+                "-pix_fmt", "yuv420p",
+                "-movflags", "+faststart",
+                "-c:a", "aac",
+                "-b:a", "128k",
+                str(preview_path),
+            ]
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            if r.returncode != 0 or not preview_path.exists():
+                # 转码失败时回退原文件（可能仍不可播，但避免直接 500）
+                return send_file(str(src), conditional=True)
+        except FileNotFoundError:
+            return send_file(str(src), conditional=True)
+        except Exception:
+            return send_file(str(src), conditional=True)
+
+    return send_file(str(preview_path), conditional=True)
+
+
+def resolve_multi_source_video(scope, name):
+    """解析多功能剪辑输入视频路径。"""
+    video_exts = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".webm"}
+    if scope not in {"upload", "output"}:
+        return None, "scope 必须是 upload 或 output"
+    if not name:
+        return None, "缺少视频文件名"
+    if Path(name).name != name or "/" in name or "\\" in name:
+        return None, "非法文件名"
+
+    base_dir = UPLOAD_DIR if scope == "upload" else OUTPUT_DIR
+    target = (base_dir / name).resolve()
+    try:
+        target.relative_to(base_dir.resolve())
+    except ValueError:
+        return None, "非法路径"
+    if target.suffix.lower() not in video_exts:
+        return None, "仅支持视频文件"
+    if not target.exists() or not target.is_file():
+        return None, "视频文件不存在"
+    return target, None
+
+
+@app.route("/api/multi/render_mosaic", methods=["POST"])
+def multi_render_mosaic():
+    """
+    多功能剪辑：马赛克渲染（阶段一）
+    - 输入：scope, video_name, segments
+    - 输出：temp 下渲染文件路径
+    """
+    data = request.json or {}
+    scope = str(data.get("scope", "")).strip().lower()
+    video_name = str(data.get("video_name", "")).strip()
+    segments = data.get("segments") or []
+    if not isinstance(segments, list):
+        return jsonify({"error": "segments 格式错误"}), 400
+
+    src_path, err = resolve_multi_source_video(scope, video_name)
+    if err:
+        return jsonify({"error": err}), 400
+
+    block_map = {"small": 14, "medium": 24, "large": 38}
+    valid_segments = []
+    for seg in segments:
+        if not isinstance(seg, dict):
+            continue
+        try:
+            start = float(seg.get("start_time", 0))
+            end = float(seg.get("end_time", 0))
+        except Exception:
+            continue
+        if end <= start:
+            continue
+        regions = seg.get("regions") or []
+        if not isinstance(regions, list) or not regions:
+            continue
+        size_key = str(seg.get("size", "medium")).strip().lower()
+        block_size = block_map.get(size_key, 24)
+        clean_regions = []
+        for r in regions:
+            if not isinstance(r, dict):
+                continue
+            try:
+                rx = float(r.get("x", 0))
+                ry = float(r.get("y", 0))
+                rw = float(r.get("w", 0))
+                rh = float(r.get("h", 0))
+            except Exception:
+                continue
+            if rw <= 0 or rh <= 0:
+                continue
+            rx = max(0.0, min(1.0, rx))
+            ry = max(0.0, min(1.0, ry))
+            rw = max(0.0, min(1.0 - rx, rw))
+            rh = max(0.0, min(1.0 - ry, rh))
+            if rw > 0 and rh > 0:
+                clean_regions.append({"x": rx, "y": ry, "w": rw, "h": rh})
+        if clean_regions:
+            valid_segments.append({
+                "start": start,
+                "end": end,
+                "regions": clean_regions,
+                "block_size": block_size,
+            })
+
+    if not valid_segments:
+        return jsonify({"error": "没有可渲染的马赛克片段"}), 400
+
+    cap = cv2.VideoCapture(str(src_path))
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+    frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    if width <= 0 or height <= 0:
+        cap.release()
+        return jsonify({"error": "无法读取视频尺寸"}), 400
+
+    out_name = f"{src_path.stem}_mosaic_{int(time.time())}.mp4"
+    out_path = (TEMP_DIR / out_name).resolve()
+    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+    writer = cv2.VideoWriter(str(out_path), fourcc, fps, (width, height))
+    if not writer.isOpened():
+        cap.release()
+        return jsonify({"error": "无法创建输出视频"}), 500
+
+    idx = 0
+    try:
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                break
+            sec = idx / fps
+            for seg in valid_segments:
+                if seg["start"] <= sec <= seg["end"]:
+                    for rr in seg["regions"]:
+                        x1 = rr["x"] * width
+                        y1 = rr["y"] * height
+                        x2 = (rr["x"] + rr["w"]) * width
+                        y2 = (rr["y"] + rr["h"]) * height
+                        pixelate_roi(frame, x1, y1, x2, y2, seg["block_size"])
+            writer.write(frame)
+            idx += 1
+    finally:
+        cap.release()
+        writer.release()
+
+    return jsonify({
+        "ok": True,
+        "output_name": out_name,
+        "output_path": str(out_path),
+        "frames": idx,
+        "total_frames": frame_count,
+        "fps": round(fps, 3),
+    })
+
+
+@app.route("/api/multi/temp_file", methods=["GET"])
+def multi_temp_file():
+    """读取 temp 目录输出文件。"""
+    name = str(request.args.get("name", "")).strip()
+    if not name:
+        return jsonify({"error": "缺少 name"}), 400
+    if Path(name).name != name or "/" in name or "\\" in name:
+        return jsonify({"error": "非法文件名"}), 400
+    target = (TEMP_DIR / name).resolve()
+    try:
+        target.relative_to(TEMP_DIR.resolve())
+    except ValueError:
+        return jsonify({"error": "非法路径"}), 403
+    if not target.exists() or not target.is_file():
+        return jsonify({"error": "文件不存在"}), 404
+    return send_file(str(target), conditional=True)
+
+
+@app.route("/api/multi/open_temp_location", methods=["POST"])
+def multi_open_temp_location():
+    """在系统文件管理器中定位 temp 输出文件。"""
+    data = request.json or {}
+    name = str(data.get("name", "")).strip()
+    if not name:
+        return jsonify({"error": "缺少 name"}), 400
+    if Path(name).name != name or "/" in name or "\\" in name:
+        return jsonify({"error": "非法文件名"}), 400
+
+    target = (TEMP_DIR / name).resolve()
+    try:
+        target.relative_to(TEMP_DIR.resolve())
+    except ValueError:
+        return jsonify({"error": "非法路径"}), 403
+    if not target.exists() or not target.is_file():
+        return jsonify({"error": "文件不存在"}), 404
+
+    try:
+        if sys.platform == "darwin":
+            subprocess.run(["open", "-R", str(target)], check=True)
+        elif sys.platform.startswith("win"):
+            subprocess.run(["explorer", "/select,", str(target)], check=True)
+        else:
+            subprocess.run(["xdg-open", str(target.parent)], check=True)
+    except Exception as e:
+        return jsonify({"error": f"打开失败: {e}"}), 500
+    return jsonify({"ok": True, "path": str(target)})
+
+
+@app.route("/api/multi/timeline_scan", methods=["GET"])
+def multi_timeline_scan():
+    """
+    多功能剪辑：时间轴采样
+    返回缩略图点位与正脸标识，便于快速定位路人脸。
+    """
+    scope = str(request.args.get("scope", "")).strip().lower()
+    name = str(request.args.get("name", "")).strip()
+    try:
+        count = int(request.args.get("count", 14))
+    except Exception:
+        count = 14
+    count = max(6, min(24, count))
+
+    src_path, err = resolve_multi_source_video(scope, name)
+    if err:
+        return jsonify({"error": err}), 400
+
+    cap = cv2.VideoCapture(str(src_path))
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    duration = frame_count / fps if frame_count > 0 else 0.0
+    if duration <= 0:
+        cap.release()
+        return jsonify({"error": "无法读取视频时长"}), 400
+
+    times = np.linspace(0, duration, num=count).tolist()
+    points = []
+    for t in times:
+        cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, float(t)) * 1000.0)
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            points.append({
+                "time_sec": round(float(t), 3),
+                "thumb_b64": None,
+                "has_face": False,
+                "face_count": 0,
+            })
+            continue
+
+        thumb = cv2.resize(frame, (96, 54))
+        faces = detect_frontal_faces(frame)
+        points.append({
+            "time_sec": round(float(t), 3),
+            "thumb_b64": frame_to_jpeg_b64(thumb),
+            "has_face": bool(len(faces) > 0),
+            "face_count": int(len(faces)),
+        })
+
+    cap.release()
+    face_times = [p["time_sec"] for p in points if p.get("has_face")]
+    return jsonify({
+        "duration_sec": round(float(duration), 3),
+        "points": points,
+        "face_times": face_times,
+    })
 
 
 @app.route("/api/select_upload", methods=["POST"])

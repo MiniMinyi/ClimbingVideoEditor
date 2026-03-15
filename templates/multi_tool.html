@@ -1,0 +1,694 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>多功能剪辑工具</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+      background: #0f0f12;
+      color: #e8e8f0;
+      min-height: 100vh;
+    }
+    .app-header {
+      width: 100%;
+      padding: 20px 40px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      border-bottom: 1px solid #1e1e28;
+      background: #0c0c10;
+    }
+    .app-header .logo { font-size: 28px; }
+    .app-header h1 { font-size: 18px; font-weight: 600; letter-spacing: -0.3px; }
+    .app-header .subtitle { font-size: 12px; color: #666; margin-top: 2px; }
+    .top-links { margin-left: auto; display: flex; gap: 8px; }
+    .top-links a {
+      text-decoration: none;
+      font-size: 12px;
+      color: #d8ddef;
+      border: 1px solid #2f3244;
+      background: #1a1b25;
+      padding: 7px 10px;
+      border-radius: 8px;
+    }
+    .top-links a:hover { border-color: #5e637e; }
+
+    .main {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 32px 24px 42px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .card {
+      background: #16161c;
+      border: 1px solid #22222e;
+      border-radius: 14px;
+      padding: 20px;
+    }
+    .card-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: #8e95a8;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.6px;
+      text-transform: uppercase;
+      margin-bottom: 14px;
+    }
+
+    .split {
+      display: grid;
+      grid-template-columns: 420px 1fr;
+      gap: 14px;
+    }
+    @media (max-width: 1100px) {
+      .split { grid-template-columns: 1fr; }
+    }
+
+    .group-box {
+      border: 1px solid #282838;
+      border-radius: 10px;
+      background: #14141f;
+      margin-bottom: 12px;
+      overflow: hidden;
+    }
+    .group-head {
+      width: 100%;
+      border: none;
+      border-bottom: 1px solid #26273a;
+      background: #1a1b28;
+      color: #d2d8ea;
+      cursor: pointer;
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 650;
+      text-align: left;
+    }
+    .group-head .meta { margin-left: auto; color: #9aa3b8; font-size: 11px; }
+    .group-head .chev { margin-left: 6px; font-size: 11px; transition: transform 0.15s ease; }
+    .group-box.collapsed .group-head .chev { transform: rotate(-90deg); }
+    .group-body { padding: 10px; }
+    .group-box.collapsed .group-body { display: none; }
+
+    .seg-tabs { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
+    .seg-tab {
+      border: 1px solid #2d3145;
+      background: #1b1d29;
+      color: #b7c0d6;
+      border-radius: 8px;
+      padding: 6px 9px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .seg-tab.active { border-color: #5462c2; color: #dfe4ff; background: #242a45; }
+
+    .video-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .video-item {
+      border: 1px solid #2a2e42;
+      background: #1a1b27;
+      border-radius: 10px;
+      overflow: hidden;
+      cursor: pointer;
+    }
+    .video-item.active { border-color: #6d76da; }
+    .video-item img {
+      width: 100%;
+      aspect-ratio: 16/9;
+      object-fit: cover;
+      display: block;
+      background: #111;
+    }
+    .video-info { padding: 8px; }
+    .video-name {
+      font-size: 12px;
+      color: #dfe5f7;
+      line-height: 1.35;
+      margin-bottom: 4px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .video-meta { font-size: 11px; color: #94a0b8; }
+    .video-actions { display: flex; gap: 6px; margin-top: 6px; }
+    .video-actions button {
+      border: 1px solid #2e3246;
+      background: #202334;
+      color: #d2dbf4;
+      border-radius: 7px;
+      font-size: 11px;
+      padding: 4px 7px;
+      cursor: pointer;
+    }
+
+    .upload-box {
+      border: 1px dashed #2d3350;
+      border-radius: 10px;
+      padding: 12px;
+      text-align: center;
+      color: #95a0bb;
+    }
+    .upload-box input[type="file"] { display: none; }
+    .upload-btn {
+      display: inline-flex;
+      border: 1px solid #42509d;
+      background: #283267;
+      color: #dce2ff;
+      border-radius: 8px;
+      padding: 8px 11px;
+      font-size: 12px;
+      cursor: pointer;
+      margin-top: 8px;
+    }
+    .upload-name-row { display: flex; gap: 8px; margin-top: 10px; }
+    .upload-name-row input {
+      flex: 1;
+      height: 34px;
+      border: 1px solid #2c3045;
+      background: #191b28;
+      border-radius: 8px;
+      color: #dbe2f5;
+      padding: 0 10px;
+      font-size: 12px;
+    }
+
+    .mosaic-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 196px;
+      gap: 12px;
+      align-items: start;
+    }
+    @media (max-width: 1020px) {
+      .mosaic-layout { grid-template-columns: 1fr; }
+    }
+    .preview-stage-wrap {
+      border: 1px solid #2b2d3f;
+      border-radius: 12px;
+      padding: 10px;
+      background: #141521;
+    }
+    .preview-stage {
+      position: relative;
+      width: 100%;
+      border-radius: 9px;
+      overflow: hidden;
+      background: #090a11;
+      border: 1px solid #2b3048;
+      min-height: 520px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .preview-stage video {
+      width: auto;
+      max-width: 100%;
+      height: min(74vh, 760px);
+      object-fit: contain;
+      display: block;
+      background: #000;
+    }
+    .preview-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      cursor: crosshair;
+      pointer-events: none;
+    }
+    .preview-canvas.draw-active { pointer-events: auto; }
+    .mosaic-panel {
+      margin-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .timeline-strip-wrap {
+      border: 1px solid #2c3147;
+      border-radius: 8px;
+      background: #171a28;
+      padding: 8px;
+    }
+    .timeline-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+      gap: 4px;
+    }
+    .timeline-thumb {
+      width: 100%;
+      aspect-ratio: 16/9;
+      object-fit: cover;
+      border-radius: 4px;
+      background: #10131f;
+      border: 1px solid #2f3652;
+      opacity: 0.9;
+    }
+    .timeline-thumb-wrap {
+      border: 1px solid #2f3652;
+      border-radius: 6px;
+      overflow: hidden;
+      background: #11182c;
+      cursor: pointer;
+    }
+    .timeline-thumb-wrap .t-time {
+      font-size: 11px;
+      color: #d9b566;
+      padding: 3px 6px;
+      border-top: 1px solid #2f3652;
+      background: #181d2d;
+    }
+    .ctl-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .ctl-btn {
+      border: 1px solid #2f3347;
+      background: #1c1f2e;
+      color: #d2daf1;
+      border-radius: 8px;
+      padding: 7px 11px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .ctl-btn.primary {
+      border-color: #3f725d;
+      background: #1a3a2f;
+      color: #87e7bc;
+    }
+    .ctl-btn.warn {
+      border-color: #86512f;
+      background: #3a261a;
+      color: #f6b176;
+    }
+    .time-label { color: #9fa9c2; font-size: 12px; }
+    .timeline { width: 100%; }
+
+    .size-list { display: flex; gap: 8px; flex-wrap: wrap; }
+    .size-item {
+      border: 1px solid #2f3349;
+      border-radius: 8px;
+      padding: 8px;
+      min-width: 0;
+      cursor: pointer;
+      background: #1a1c2a;
+    }
+    .size-item.active { border-color: #5c69cc; background: #23294a; }
+    .size-title { font-size: 12px; color: #dce3fb; margin-bottom: 6px; }
+    .sample {
+      height: 34px;
+      border-radius: 6px;
+      background: linear-gradient(90deg, #5ea2ff 0 20%, #ffd15e 20% 40%, #65df9f 40% 60%, #ff7a96 60% 80%, #9b8dff 80% 100%);
+      image-rendering: pixelated;
+      background-size: var(--b) var(--b);
+    }
+    .sample.small { --b: 4px; }
+    .sample.medium { --b: 8px; }
+    .sample.large { --b: 14px; }
+
+    .segment-list {
+      border: 1px solid #2d3148;
+      border-radius: 9px;
+      background: #171927;
+      max-height: 170px;
+      overflow: auto;
+      padding: 6px;
+      font-size: 12px;
+      color: #bdc7df;
+      line-height: 1.6;
+    }
+    .seg-row {
+      border: 1px solid #2b3046;
+      border-radius: 8px;
+      background: #1b1e2d;
+      padding: 6px 8px;
+      margin-bottom: 6px;
+    }
+    .seg-main { display: flex; align-items: center; gap: 8px; }
+    .seg-main .seg-text { flex: 1; color: #c7d1e9; }
+    .seg-main button {
+      border: 1px solid #323853;
+      background: #22263a;
+      color: #d9e1f9;
+      border-radius: 7px;
+      font-size: 11px;
+      padding: 4px 7px;
+      cursor: pointer;
+    }
+    .seg-edit {
+      margin-top: 6px;
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .seg-edit input, .seg-edit select {
+      height: 28px;
+      border: 1px solid #303750;
+      background: #161a28;
+      color: #dce3f9;
+      border-radius: 6px;
+      padding: 0 7px;
+      font-size: 11px;
+      min-width: 72px;
+    }
+
+    .status { font-size: 12px; color: #8e9ab5; }
+    .status.err { color: #f59a9a; }
+    .status.ok { color: #7ad7ab; }
+    .mosaic-toolbar {
+      border: 1px solid #2b2f44;
+      border-radius: 12px;
+      background: #141826;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      position: sticky;
+      top: 12px;
+    }
+    .toolbar-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: #b5c0df;
+      font-size: 12px;
+      font-weight: 600;
+      border-bottom: 1px solid #2a2f46;
+      padding-bottom: 8px;
+    }
+    .toolbar-count {
+      color: #8be4ba;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+    .tool-section {
+      border: 1px solid #29314b;
+      border-radius: 10px;
+      background: #171d2f;
+      padding: 8px;
+      display: grid;
+      gap: 7px;
+    }
+    .tool-caption {
+      font-size: 11px;
+      color: #94a2c8;
+      margin-bottom: 2px;
+    }
+    .tool-btn {
+      width: 100%;
+      height: 32px;
+      border: 1px solid #364066;
+      border-radius: 8px;
+      background: #1f2740;
+      color: #d8e2ff;
+      cursor: pointer;
+      font-size: 15px;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+    }
+    .tool-btn strong {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+    }
+    .tool-btn.primary {
+      border-color: #347353;
+      background: #173b2e;
+      color: #95ebc3;
+    }
+    .tool-btn.warn {
+      border-color: #8c5a33;
+      background: #3a2518;
+      color: #f6c192;
+    }
+    .tool-btn:disabled {
+      opacity: 0.42;
+      cursor: not-allowed;
+      filter: grayscale(0.2);
+    }
+    .sens-grid {
+      display: grid;
+      gap: 6px;
+    }
+    .sens-btn {
+      border: 1px solid #364066;
+      border-radius: 8px;
+      background: #1b233b;
+      color: #d6e0ff;
+      cursor: pointer;
+      text-align: left;
+      padding: 6px 8px;
+      line-height: 1.25;
+    }
+    .sens-btn.active {
+      border-color: #5d7eff;
+      background: #273768;
+    }
+    .sens-btn .eta {
+      display: block;
+      font-size: 11px;
+      color: #9fb0dc;
+      margin-top: 2px;
+    }
+    .sens-hint {
+      font-size: 11px;
+      color: #8c9ecf;
+      line-height: 1.3;
+    }
+    .tool-pending {
+      display: none;
+    }
+    .tool-pending.show {
+      display: grid;
+    }
+    .size-list.toolbar-size {
+      display: grid;
+      gap: 6px;
+    }
+    .size-list.toolbar-size .size-item {
+      padding: 6px;
+    }
+    .size-list.toolbar-size .size-title {
+      margin-bottom: 4px;
+      font-size: 11px;
+    }
+    .size-list.toolbar-size .sample {
+      height: 26px;
+    }
+    .result video {
+      width: 100%;
+      margin-top: 10px;
+      border-radius: 10px;
+      border: 1px solid #2a2e42;
+      background: #000;
+      max-height: 420px;
+    }
+  </style>
+</head>
+<body>
+  <header class="app-header">
+    <div class="logo">🧰</div>
+    <div>
+      <h1>多功能剪辑工具</h1>
+      <div class="subtitle">Mask · 速度控制 · 配音（阶段一：马赛克）</div>
+    </div>
+    <div class="top-links">
+      <a href="/">返回主页</a>
+      <a href="/smart-follow">前往智能跟随剪辑</a>
+    </div>
+  </header>
+
+  <main class="main">
+    <div class="split">
+      <section class="card" id="video-select-card">
+        <div class="card-title">📁 视频选择</div>
+
+        <div class="group-box" id="smart-clips-box">
+          <button class="group-head" type="button" id="smart-clips-toggle">
+            已智能剪辑视频
+            <span class="meta" id="smart-clips-count">0 个</span>
+            <span class="chev">▾</span>
+          </button>
+          <div class="group-body">
+            <div class="video-grid" id="smart-clips-list"></div>
+          </div>
+        </div>
+
+        <div class="group-box collapsed" id="uploads-box">
+          <button class="group-head" type="button" id="uploads-toggle">
+            已上传视频
+            <span class="meta" id="uploads-count">0 个</span>
+            <span class="chev">▾</span>
+          </button>
+          <div class="group-body">
+            <div class="seg-tabs">
+              <button class="seg-tab active" data-upload-tab="latest">已上传视频</button>
+              <button class="seg-tab" data-upload-tab="other">其他已上传视频</button>
+              <button class="seg-tab" data-upload-tab="new">新视频上传</button>
+            </div>
+
+            <div id="upload-tab-latest" class="upload-tab-panel">
+              <div class="video-grid" id="uploads-latest-list"></div>
+            </div>
+            <div id="upload-tab-other" class="upload-tab-panel" style="display:none">
+              <div class="video-grid" id="uploads-other-list"></div>
+            </div>
+            <div id="upload-tab-new" class="upload-tab-panel" style="display:none">
+              <div class="upload-box">
+                <div>上传任意视频到本地素材库</div>
+                <label class="upload-btn" for="multi-upload-input">选择视频</label>
+                <input id="multi-upload-input" type="file" accept="video/*" />
+                <div class="upload-name-row">
+                  <input id="multi-upload-name" type="text" placeholder="可选：保存名称（不含扩展名）" />
+                </div>
+                <div class="status" id="multi-upload-status" style="margin-top:8px">未上传</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="mosaic-card">
+        <div class="card-title">🧩 马赛克添加</div>
+
+        <div class="mosaic-layout">
+          <div class="preview-stage-wrap">
+            <div class="preview-stage" id="preview-stage">
+              <video id="mosaic-video" controls preload="metadata"></video>
+              <canvas id="mosaic-canvas" class="preview-canvas"></canvas>
+            </div>
+
+            <div class="mosaic-panel">
+              <div class="timeline-strip-wrap">
+                <div class="timeline-strip" id="timeline-strip"></div>
+              </div>
+              <input id="mosaic-timeline" class="timeline" type="range" min="0" max="1000" value="0" step="1" />
+              <div class="ctl-row">
+                <span class="time-label" id="mosaic-time-label">00:00 / 00:00</span>
+                <label class="time-label" for="playback-rate-select">倍速</label>
+                <select id="playback-rate-select" style="height:30px;border-radius:7px;border:1px solid #313752;background:#1b1e2d;color:#d7def4;padding:0 8px;font-size:12px">
+                  <option value="0.5">0.5x</option>
+                  <option value="1" selected>1.0x</option>
+                  <option value="1.25">1.25x</option>
+                  <option value="1.5">1.5x</option>
+                  <option value="2">2.0x</option>
+                </select>
+              </div>
+
+              <div class="segment-list" id="mosaic-segment-list">暂无马赛克片段</div>
+              <div class="status" id="mosaic-status">请先从左侧选择视频</div>
+            </div>
+          </div>
+
+          <aside class="mosaic-toolbar">
+            <div class="toolbar-head">
+              <span>工具栏</span>
+              <span class="toolbar-count" id="mosaic-count">0 段</span>
+            </div>
+
+            <div class="tool-section">
+              <div class="tool-caption">智能推荐</div>
+              <div class="sens-grid" id="suggest-sensitivity-list">
+                <button type="button" class="sens-btn" data-sens="conservative">
+                  保守
+                  <span class="eta">预计 --</span>
+                </button>
+                <button type="button" class="sens-btn active" data-sens="standard">
+                  标准
+                  <span class="eta">预计 --</span>
+                </button>
+                <button type="button" class="sens-btn" data-sens="aggressive">
+                  激进
+                  <span class="eta">预计 --</span>
+                </button>
+              </div>
+              <div class="sens-hint" id="suggest-eta-hint">预计耗时会根据视频时长自动更新</div>
+              <button id="auto-suggest-btn" class="tool-btn" type="button" title="自动识别经过镜头前的路人并推荐马赛克范围与时长">
+                <span>🤖</span><strong>自动推荐路人</strong>
+              </button>
+              <button id="apply-suggest-btn" class="tool-btn primary" type="button" title="一键确认：将推荐片段加入马赛克清单">
+                <span>⚡</span><strong>一键确认推荐</strong>
+              </button>
+            </div>
+
+            <div class="tool-section">
+              <div class="tool-caption">主流程</div>
+              <button id="add-mosaic-btn" class="tool-btn" type="button" title="添加马赛克：进入拖拽圈选模式">
+                <span>🖊</span><strong>添加马赛克</strong>
+              </button>
+              <button id="confirm-start-btn" class="tool-btn warn" type="button" title="确认马赛克开始：只有完成圈选后可用">
+                <span>⏱</span><strong>确认开始</strong>
+              </button>
+              <button id="confirm-end-btn" class="tool-btn warn" type="button" title="确认马赛克结束：只有已确认开始后可用">
+                <span>⏹</span><strong>确认结束</strong>
+              </button>
+              <button id="finalize-mosaic-btn" class="tool-btn primary" type="button" title="完成所有马赛克生成：至少有一段片段后可用">
+                <span>✅</span><strong>完成生成</strong>
+              </button>
+            </div>
+
+            <div class="tool-section tool-pending" id="region-toolbar-actions">
+              <div class="tool-caption">当前圈选</div>
+              <button id="region-confirm-btn" class="tool-btn primary" type="button" title="确认当前圈选区域">
+                <span>✔</span><strong>确认</strong>
+              </button>
+              <button id="region-cancel-btn" class="tool-btn" type="button" title="取消当前圈选区域">
+                <span>✖</span><strong>取消</strong>
+              </button>
+              <button id="region-modify-btn" class="tool-btn warn" type="button" title="修改：重新圈选当前区域">
+                <span>↺</span><strong>修改</strong>
+              </button>
+            </div>
+
+            <div class="tool-section">
+              <div class="tool-caption">马赛克大小</div>
+              <div class="size-list toolbar-size" id="mosaic-size-list">
+                <div class="size-item" data-size="small" title="小马赛克">
+                  <div class="size-title">小</div>
+                  <div class="sample small"></div>
+                </div>
+                <div class="size-item" data-size="medium" title="中马赛克">
+                  <div class="size-title">中</div>
+                  <div class="sample medium"></div>
+                </div>
+                <div class="size-item active" data-size="large" title="大马赛克">
+                  <div class="size-title">大</div>
+                  <div class="sample large"></div>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+    </div>
+
+    <section class="card" id="render-card">
+      <div class="card-title">🎬 渲染视频</div>
+      <div class="ctl-row">
+        <button id="render-mosaic-btn" class="ctl-btn primary" type="button">渲染视频开始（输出到 temp）</button>
+        <div class="status" id="render-status">等待渲染</div>
+      </div>
+      <div class="result" id="render-result" style="display:none">
+        <div class="ctl-row">
+          <div class="status ok" id="render-result-path"></div>
+          <button id="open-output-location-btn" class="ctl-btn" type="button">打开所在位置</button>
+        </div>
+        <video id="render-result-video" controls preload="metadata"></video>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/multi_tool.js?v=20260316a"></script>
+</body>
+</html>
