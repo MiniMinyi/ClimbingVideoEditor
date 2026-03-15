@@ -15,15 +15,15 @@
 
 ### 同一时间点对比（固定机位 vs 智能跟随）
 
-![案例A对比](xhs_screenshots/07_同时间点对比_案例A.png)
-![案例B对比](xhs_screenshots/08_同时间点对比_案例B.jpeg)
+![案例A对比](docs/images/compare_case_a.png)
+![案例B对比](docs/images/compare_case_b.jpeg)
 
 ### 工作流界面
 
-![上传与命名](xhs_screenshots/01_上传与规则命名.png)
-![设置追踪目标](xhs_screenshots/03_设置追踪目标.png)
-![参数设置面板](xhs_screenshots/04_参数设置面板.png)
-![实时预览与纠偏](xhs_screenshots/05_实时预览与纠偏.png)
+![上传与命名](docs/images/workflow_upload_naming.png)
+![设置追踪目标](docs/images/workflow_set_target.png)
+![参数设置面板](docs/images/workflow_params.png)
+![实时预览与纠偏](docs/images/workflow_preview_correction.png)
 
 ## Features
 
@@ -107,7 +107,7 @@ ClimbingVideoEditor/
 ├── static/
 ├── uploads/      # 本地素材（建议不入库）
 ├── output/       # 本地输出（建议不入库）
-├── xhs_screenshots/
+├── docs/images/  # README 用图（建议入库）
 └── scripts/
 ```
 
@@ -115,7 +115,7 @@ ClimbingVideoEditor/
 
 - 本项目默认在本地运行，不依赖云端处理视频内容
 - 原始素材可能包含拍摄时间/地理位置元数据（如手机 MOV）
-- 建议将 `uploads/`、`output/`、`xhs_screenshots/` 保持在 `.gitignore` 中
+- 建议将 `uploads/`、`output/` 保持在 `.gitignore` 中
 
 ## Roadmap
 
