@@ -1,0 +1,18 @@
+# macOS
+.DS_Store
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Local runtime data (privacy sensitive)
+uploads/
+output/
+xhs_screenshots/
+
+# Local model weights (large binaries)
+*.pt
+
+# Optional env files
+.env
+.env.*
